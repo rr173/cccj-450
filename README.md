@@ -16,6 +16,15 @@ python3 -m rackflow.demo
 ./scripts/start_rack_cabinets.sh   # 两个柜各起一个 HTTP 服务（8101/8102）
 ```
 
+印刷服务内还内置**合印结算** `screenprint/billing*.py`（社团合摊网版、场次关账
+出原始账单、关账后归属更正、缴款/退款回执与社团往来查账、request_id 幂等），
+接口说明见 [docs/BILLING_API.md](docs/BILLING_API.md)，一键演示：
+
+```bash
+python3 -m screenprint.billing_demo
+./scripts/run_billing_demo.sh
+```
+
 ## 快速开始
 
 ```bash
@@ -52,13 +61,13 @@ cd /workspace
 python3 -m unittest discover -s tests -v
 ```
 
-共 87 个测试：印刷续印 51 个（下表）+ 烘干架周转 36 个
-（`test_rack_model` 7、`test_rack_turnover` 21、`test_rack_http` 6、
-`test_rack_story` 2）。只跑架周转故事：
+共 148 个测试：印刷续印 51 个 + 烘干架周转 36 个 + 合印结算 61 个
+（`test_billing_rules` 24、`test_billing_api` 36、`test_billing_story` 1）。
+只跑合印结算故事：
 
 ```bash
-python3 -m unittest tests.test_rack_story -v   # 打印两条可执行故事时间线
-python3 -m rackflow.demo                        # 双真实进程 + 竞争演示
+python3 -m tests.test_billing_story -v   # 已缴款场次更正归属的可执行故事
+python3 -m screenprint.billing_demo      # 不起端口的端到端演示
 ```
 
 | 文件 | 覆盖 |
@@ -71,6 +80,9 @@ python3 -m rackflow.demo                        # 双真实进程 + 竞争演示
 | `tests/test_rack_turnover.py` | 双柜进程内故障总线：四态查询、本柜借还、待检复检、request_id 幂等与换内容冲突、断线异地收架全周期、重复收架不覆盖新借用、**收架与改回竞争两种顺序**、待处理申请恢复后办结/失败、消息重送/迟到/乱序、outbox 重启续发 |
 | `tests/test_rack_http.py` | 真实双 HTTP 服务（6 个）：错误形状、柜间密钥鉴权、自动 relay、单柜重启、改回 HTTP 自动办结与同号冲突、三线程并发竞争必有唯一赢家 |
 | `tests/test_rack_story.py` | 两条带时间线的交付故事：甲柜停机后乙柜凭据收架→复检→再出借→甲柜恢复收敛且不回潮；收架 vs 改回竞争的两种结果 |
+| `tests/test_billing_rules.py` | 开版费最大余数分摊（整除/余数/字典序/零费）、逐网版与逐社团合计、更正差额、FIFO 配账、请求校验与指纹 |
+| `tests/test_billing_api.py` | 建场关账出账单、未知扫描/重复入账/费率不覆盖整场拒绝、归属更正与同用者连带改算、原账单保留、缴款 FIFO 抵缴、可退余额与退款拒绝、request_id 幂等/冲突、并发更正与并发退款的完整顺序、重启持久化 |
+| `tests/test_billing_story.py` | 已缴款场次更正归属的完整故事：原账单与回执保留、欠费迁移到其他社团、可退余额退款与再次更正 |
 | `tests/rack_harness.py` | `RackCluster`（故障总线双节点）与 `HttpRackPair`（真实双服务、可停/重启单柜）夹具 |
 
 ## “收到更正后如何用保留的纸办完另一版”
@@ -96,8 +108,11 @@ python3 -m rackflow.demo                        # 双真实进程 + 竞争演示
 ```
 screenprint/        印刷续印后端（既有业务，51 个测试）
   domain.py    纯规则：版本校验、目标印迹、精确续印规划
-  storage.py   SQLite 表结构与单事务封装
+  storage.py   SQLite 表结构与单事务封装（含合印结算 9 张表）
   service.py   业务操作（作品/版本/纸张/续印单/报印/交付/停单/收回）
+  billing.py   合印纯规则：请求校验、开版费最大余数分摊、账单、更正差额、FIFO 配账
+  settlement.py 合印业务：社团/场次关账/归属更正/缴款退款/往来查询 + request_id 幂等
+  billing_demo.py 合印端到端演示（临时库，不起端口）
   server.py    http.server 路由、JSON 传输、错误映射
 
 rackflow/           烘干架双柜周转后端（本次补齐，36 个测试）
@@ -111,11 +126,27 @@ rackflow/           烘干架双柜周转后端（本次补齐，36 个测试）
 scripts/
   start_rack_cabinets.sh   一键启动甲柜:8101 / 乙柜:8102
   run_rack_demo.sh         运行 python3 -m rackflow.demo
+  run_billing_demo.sh      运行 python3 -m screenprint.billing_demo
 
-tests/              unittest 测试与 HTTP/双柜 harness（共 87 个）
+tests/              unittest 测试与 HTTP/双柜 harness（共 148 个）
 docs/API.md         印刷续印服务调用说明
 docs/RACK_API.md    烘干架周转：启动、接口、协议、竞争与可靠性说明
+docs/BILLING_API.md 合印结算：场次关账、更正、缴款退款与往来查询说明
 ```
+
+## 合印结算要点（详见 [docs/BILLING_API.md](docs/BILLING_API.md)）
+
+* 网版按核准版编号 + 版中网版位置识别，由既有报印记录确定；扫描号只能进一个
+  场次，未交付印张也可结算，关账后停单/改版/交付不改已发生实刷。
+* 同场同网版开版费只收一次，按各社实刷次数比例分摊：先取整分，余数从大到小补，
+  余数相同按社团编号字典序；各社另付刷数 × 单价，逐网版合计。
+* 关账即签逐网版 + 逐社团原始账单；未知扫描、重复入账、费率不覆盖时整场不关账。
+* 关账后可一笔更正若干扫描的付费社团（可改给当时未入账社团），沿用原费率重新
+  分摊、连带改算同用者；每笔可查改动扫描与各社金额变化，历史账单全部保留。
+* 实收扣退款后按关账先后 FIFO 抵缴，超出当前应收为可退余额；退款超额拒绝并留
+  回执；更正移走应收时缴款仍记在原社团。
+* 所有写操作带 request_id 幂等（同号重放原结果、换内容 409），单事务完整生效，
+  并发更正/退款按完整先后顺序受理，重启可继续办理。
 
 ## 烘干架周转后端要点（详见 [docs/RACK_API.md](docs/RACK_API.md)）
 

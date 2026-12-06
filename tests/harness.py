@@ -66,7 +66,12 @@ class ServiceTestCase(unittest.TestCase):
         with self.server.app.lock:
             conn = self.server.app.conn
             conn.execute("BEGIN IMMEDIATE")
-            for table in ("sheet_layers", "print_events", "job_sheets", "sheets",
+            for table in ("billing_bill_snapshots", "billing_corrections",
+                          "billing_payments",
+                          "billing_scan_owners",
+                          "billing_rates", "billing_entries", "billing_sessions",
+                          "billing_idempotency", "counters", "clubs",
+                          "sheet_layers", "print_events", "job_sheets", "sheets",
                           "jobs", "version_screens", "versions", "works"):
                 conn.execute(f"DELETE FROM {table}")
             conn.execute("COMMIT")

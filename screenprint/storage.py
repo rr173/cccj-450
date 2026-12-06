@@ -95,6 +95,128 @@ CREATE INDEX IF NOT EXISTS versions_by_work ON versions(work_code, seq);
 CREATE INDEX IF NOT EXISTS job_sheets_by_sheet ON job_sheets(sheet_id);
 CREATE INDEX IF NOT EXISTS print_events_by_sheet ON print_events(sheet_id, seq);
 CREATE INDEX IF NOT EXISTS sheet_layers_by_sheet ON sheet_layers(sheet_id, cell, layer_seq);
+
+-- ======================================================================
+-- 合印结算（shared-screen settlement）
+-- ======================================================================
+
+-- 回执号等本地递增序列。
+CREATE TABLE IF NOT EXISTS counters (
+    name  TEXT PRIMARY KEY,
+    value INTEGER NOT NULL DEFAULT 0
+);
+
+-- 社团名册。柜台登记的社团才有资格作为付费社团。
+CREATE TABLE IF NOT EXISTS clubs (
+    code       TEXT PRIMARY KEY,
+    name       TEXT,
+    created_at TEXT NOT NULL
+);
+
+-- 合印场次：班组交班提交，open 为草稿，closed 后立即签出账单。
+CREATE TABLE IF NOT EXISTS billing_sessions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    status     TEXT NOT NULL DEFAULT 'open'
+               CHECK (status IN ('open', 'closed')),
+    note       TEXT,
+    created_at TEXT NOT NULL,
+    closed_at  TEXT,
+    -- 当前归属与费率的来源版本；关账为 1，之后每笔更正 +1
+    bill_version INTEGER NOT NULL DEFAULT 0
+);
+
+-- 场次内逐次实刷（提交顺序即 rowid 顺序）。
+CREATE TABLE IF NOT EXISTS billing_entries (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id      INTEGER NOT NULL REFERENCES billing_sessions(id),
+    position        INTEGER NOT NULL,
+    scan_id         TEXT NOT NULL,
+    club            TEXT NOT NULL,
+    print_event_id  INTEGER NOT NULL REFERENCES print_events(id),
+    version_id      INTEGER NOT NULL REFERENCES versions(id),
+    screen_index    INTEGER NOT NULL,
+    UNIQUE (session_id, position),
+    UNIQUE (session_id, scan_id)
+);
+CREATE INDEX IF NOT EXISTS billing_entries_by_session ON billing_entries(session_id);
+
+-- 班组为本场每种网版提交一次的费率（整数分，允许为零）。
+CREATE TABLE IF NOT EXISTS billing_rates (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id    INTEGER NOT NULL REFERENCES billing_sessions(id),
+    version_id    INTEGER NOT NULL REFERENCES versions(id),
+    screen_index  INTEGER NOT NULL,
+    setup_fee     INTEGER NOT NULL CHECK (setup_fee >= 0),
+    unit_price    INTEGER NOT NULL CHECK (unit_price >= 0),
+    UNIQUE (session_id, version_id, screen_index)
+);
+CREATE INDEX IF NOT EXISTS billing_rates_by_session ON billing_rates(session_id);
+
+-- 扫描号当前付费社团。一个扫描号只能进一个场次：全局唯一。
+CREATE TABLE IF NOT EXISTS billing_scan_owners (
+    scan_id     TEXT PRIMARY KEY,
+    session_id  INTEGER NOT NULL REFERENCES billing_sessions(id),
+    club        TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS billing_scan_owners_by_session
+    ON billing_scan_owners(session_id);
+
+-- 归属更正：每笔记录改了哪些扫描、改前改后金额、受影响网版与逐社团变化。
+CREATE TABLE IF NOT EXISTS billing_corrections (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id        INTEGER NOT NULL REFERENCES billing_sessions(id),
+    request_id        TEXT NOT NULL UNIQUE,
+    bill_version_from INTEGER NOT NULL,
+    bill_version_to   INTEGER NOT NULL,
+    changed_scans_json TEXT NOT NULL,
+    deltas_json       TEXT NOT NULL,
+    affected_screens_json TEXT NOT NULL,
+    detail_json       TEXT NOT NULL,
+    created_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS billing_corrections_by_session
+    ON billing_corrections(session_id);
+
+-- 关账时签出的原始账单，以及每次更正后重新签出的账单快照（全部永久保留）。
+CREATE TABLE IF NOT EXISTS billing_bill_snapshots (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   INTEGER NOT NULL REFERENCES billing_sessions(id),
+    version      INTEGER NOT NULL,           -- 1 = 关账原始账单
+    source       TEXT NOT NULL CHECK (source IN ('close', 'correction')),
+    correction_id INTEGER REFERENCES billing_corrections(id),
+    bill_json    TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    UNIQUE (session_id, version)
+);
+CREATE INDEX IF NOT EXISTS billing_bill_snapshots_by_session
+    ON billing_bill_snapshots(session_id, version);
+
+-- 柜台已办理的收款与可退余额退款（回执永久保留，办理结果含被拒绝的退款）。
+CREATE TABLE IF NOT EXISTS billing_payments (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    receipt_no    TEXT NOT NULL UNIQUE,
+    club          TEXT NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('payment', 'refund')),
+    amount        INTEGER NOT NULL CHECK (amount > 0),
+    status        TEXT NOT NULL CHECK (status IN ('accepted', 'rejected')),
+    reject_code   TEXT,
+    note          TEXT,
+    request_id    TEXT NOT NULL UNIQUE,
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS billing_payments_by_club ON billing_payments(club);
+CREATE INDEX IF NOT EXISTS billing_payments_by_kind ON billing_payments(club, kind);
+
+-- 结算域所有写请求的幂等记录（同号重放原结果，换内容拒绝）。
+CREATE TABLE IF NOT EXISTS billing_idempotency (
+    request_id    TEXT PRIMARY KEY,
+    operation     TEXT NOT NULL,
+    content_hash  TEXT NOT NULL,
+    status_code   INTEGER NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at    TEXT NOT NULL
+);
 """
 
 

@@ -23,7 +23,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import service
+from . import service, settlement
 from .domain import DomainError
 from .storage import connect, init_db
 
@@ -134,8 +134,71 @@ class App:
                     if parts[2] == "stop":
                         return service.stop_job(self.conn, job_id, body), 200
 
+        # --------------------------------------------------------------
+        # 合印结算（社团 / 场次 / 账单 / 更正 / 缴款 / 退款 / 往来查询）
+        # --------------------------------------------------------------
+        if parts == ["clubs"]:
+            if method == "POST":
+                status, payload = settlement.create_club(self.conn, body)
+                return payload, status
+            if method == "GET":
+                return settlement.list_clubs(self.conn), 200
+        if parts and parts[0] == "clubs" and n >= 2:
+            club = parts[1]
+            if n == 2 and method == "GET":
+                return settlement.get_club(self.conn, club), 200
+            if n == 3 and method == "POST":
+                if parts[2] == "payments":
+                    status, payload = settlement.register_payment(self.conn, club, body)
+                    return payload, status
+                if parts[2] == "refunds":
+                    status, payload = settlement.register_refund(self.conn, club, body)
+                    return payload, status
+            if n == 3 and method == "GET" and parts[2] == "account":
+                return settlement.get_club_account(self.conn, club), 200
+            if n == 3 and method == "GET" and parts[2] == "receipts":
+                return settlement.list_receipts(self.conn, club), 200
+
+        if parts == ["billing-sessions"]:
+            if method == "POST":
+                status, payload = settlement.create_session(self.conn, body)
+                return payload, status
+            if method == "GET":
+                status = (query.get("status") or [None])[0]
+                if status is not None and status not in ("open", "closed"):
+                    raise DomainError(400, "invalid_request",
+                                      "status 只能是 open 或 closed")
+                return settlement.list_sessions(self.conn, status), 200
+        if parts and parts[0] == "billing-sessions" and n >= 2:
+            session_id = self._int_part(parts[1], "session_id")
+            if n == 2 and method == "GET":
+                return settlement.get_session(self.conn, session_id), 200
+            if n == 3 and method == "POST":
+                if parts[2] == "close":
+                    status, payload = settlement.close_session(self.conn, session_id, body)
+                    return payload, status
+                if parts[2] == "correct":
+                    status, payload = settlement.correct_session(self.conn, session_id, body)
+                    return payload, status
+            if n == 3 and method == "GET" and parts[2] == "bill":
+                raw_version = (query.get("version") or [None])[0]
+                version = None
+                if raw_version is not None:
+                    if not raw_version.isdigit():
+                        raise DomainError(400, "invalid_request", "version 必须是正整数")
+                    version = int(raw_version)
+                return settlement.get_bill(self.conn, session_id, version), 200
+            if n == 3 and method == "GET" and parts[2] == "corrections":
+                return settlement.list_corrections(self.conn, session_id), 200
+
+        if parts == ["receipts"] and method == "GET":
+            return settlement.list_receipts(self.conn), 200
+        if parts and parts[0] == "receipts" and n == 2 and method == "GET":
+            return settlement.get_receipt(self.conn, parts[1]), 200
+
         # Known path with wrong method?
-        if parts and parts[0] in {"works", "versions", "sheets", "jobs"}:
+        if parts and parts[0] in {"works", "versions", "sheets", "jobs",
+                                  "clubs", "billing-sessions", "receipts"}:
             raise DomainError(405, "method_not_allowed", "该资源不支持此方法")
         raise DomainError(404, "not_found", "接口不存在")
 
