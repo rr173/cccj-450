@@ -7,6 +7,15 @@ Python 3.11 + SQLite 的 HTTP 后端，用于在图案核准版本更替时判�
 * 只建模格号、颜色编号、网版顺序与落墨历史，**不处理图片**
 * 所有写操作单事务受理；同一扫描号不会重复实印
 
+仓库同时交付**烘干架双柜周转后端** `rackflow/`（甲柜/乙柜两个独立服务与库、
+跨柜交接凭据、收架复检、改回竞争裁决、断线重放与自动化故事测试），
+启动与调用说明见 [docs/RACK_API.md](docs/RACK_API.md)，一键演示：
+
+```bash
+python3 -m rackflow.demo
+./scripts/start_rack_cabinets.sh   # 两个柜各起一个 HTTP 服务（8101/8102）
+```
+
 ## 快速开始
 
 ```bash
@@ -43,7 +52,14 @@ cd /workspace
 python3 -m unittest discover -s tests -v
 ```
 
-共 51 个测试：
+共 87 个测试：印刷续印 51 个（下表）+ 烘干架周转 36 个
+（`test_rack_model` 7、`test_rack_turnover` 21、`test_rack_http` 6、
+`test_rack_story` 2）。只跑架周转故事：
+
+```bash
+python3 -m unittest tests.test_rack_story -v   # 打印两条可执行故事时间线
+python3 -m rackflow.demo                        # 双真实进程 + 竞争演示
+```
 
 | 文件 | 覆盖 |
 | --- | --- |
@@ -51,6 +67,11 @@ python3 -m unittest discover -s tests -v
 | `tests/test_api.py` | 版本生命周期、领单整批原子性、空计划、交付条件、停单、收回、扫描号唯一 |
 | `tests/test_correction_story.py` | 完整“收到更正”故事（见下）、新版不影响旧单、停单复用、并发领单只有一张赢、收回与报印按到达顺序 |
 | `tests/test_errors.py` | JSON 错误形状、405/404、坏 JSON、持久化与重启后扫描号仍唯一 |
+| `tests/test_rack_model.py` | 交接凭据 HMAC 签发/验签/篡改/错密钥/错柜错架、请求指纹规范化 |
+| `tests/test_rack_turnover.py` | 双柜进程内故障总线：四态查询、本柜借还、待检复检、request_id 幂等与换内容冲突、断线异地收架全周期、重复收架不覆盖新借用、**收架与改回竞争两种顺序**、待处理申请恢复后办结/失败、消息重送/迟到/乱序、outbox 重启续发 |
+| `tests/test_rack_http.py` | 真实双 HTTP 服务（6 个）：错误形状、柜间密钥鉴权、自动 relay、单柜重启、改回 HTTP 自动办结与同号冲突、三线程并发竞争必有唯一赢家 |
+| `tests/test_rack_story.py` | 两条带时间线的交付故事：甲柜停机后乙柜凭据收架→复检→再出借→甲柜恢复收敛且不回潮；收架 vs 改回竞争的两种结果 |
+| `tests/rack_harness.py` | `RackCluster`（故障总线双节点）与 `HttpRackPair`（真实双服务、可停/重启单柜）夹具 |
 
 ## “收到更正后如何用保留的纸办完另一版”
 
@@ -73,11 +94,44 @@ python3 -m unittest discover -s tests -v
 ## 代码结构
 
 ```
-screenprint/
+screenprint/        印刷续印后端（既有业务，51 个测试）
   domain.py    纯规则：版本校验、目标印迹、精确续印规划
   storage.py   SQLite 表结构与单事务封装
   service.py   业务操作（作品/版本/纸张/续印单/报印/交付/停单/收回）
   server.py    http.server 路由、JSON 传输、错误映射
-tests/         unittest 测试与 HTTP harness
-docs/API.md    调用说明
+
+rackflow/           烘干架双柜周转后端（本次补齐，36 个测试）
+  model.py     四态状态词汇、校验、请求指纹、HMAC 交接凭据
+  storage.py   每柜独立 SQLite schema（架/借单/约定/改回/收架/幂等/outbox）
+  node.py      CabinetNode：借还、收架复检、改回竞争裁决、outbox 与柜间协议
+  transport.py HttpTransport（真实柜间调用）/ InProcess + Faulty（测试故障总线）
+  server.py    单柜 HTTP 服务与 CLI：python3 -m rackflow.server --cabinet A|B ...
+  demo.py      端到端演示：双真实进程断线故事 + 竞争两种顺序
+
+scripts/
+  start_rack_cabinets.sh   一键启动甲柜:8101 / 乙柜:8102
+  run_rack_demo.sh         运行 python3 -m rackflow.demo
+
+tests/              unittest 测试与 HTTP/双柜 harness（共 87 个）
+docs/API.md         印刷续印服务调用说明
+docs/RACK_API.md    烘干架周转：启动、接口、协议、竞争与可靠性说明
 ```
+
+## 烘干架周转后端要点（详见 [docs/RACK_API.md](docs/RACK_API.md)）
+
+* 甲柜、乙柜各跑一个 `rackflow.server` 进程、各用一个 SQLite 文件，可分别停机；
+  开张名册保证每件架只有一个起始归属。
+* 柜员按架号在本柜查到 **可借 / 在借 / 接收待检 / 已转出** 四态；借用登记借用人与
+  归还柜，借出后原柜不能再借。
+* 联网办理跨柜约定并发放 HMAC 交接凭据；约定办妥后原柜停机，指定柜仍可凭凭据收架。
+  本柜借本柜还完全不依赖对柜。
+* 收架登记验收：合格进收架柜可借库存；待检留柜，复检合格后才可借；下次借用产生
+  新凭据，旧借单永久可查。
+* 改回申请在指定柜确认放弃接收权前为待处理、原柜不能接收；指定柜先收架则改回
+  明确失败，改回先办妥则旧凭据在指定柜被拒。待处理申请在联通恢复后经 outbox
+  自动办结或失败。
+* 异地归还结算后原柜可查到归还柜与验收结果，架永久标记已转出，不会因迟到回执、
+  重送或重启重新成为可借；接收柜再出借不受影响。
+* `request_id`（同号换内容拒绝）、`message_id`（柜间去重）、单事务状态机和
+  持久 outbox 共同吸收迟到、乱序、重送与重启；竞争结果由指定柜的完整受理顺序
+  唯一决定，并有线程级并发测试与两条可执行故事验证。
