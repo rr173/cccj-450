@@ -25,6 +25,15 @@ python3 -m screenprint.billing_demo
 ./scripts/run_billing_demo.sh
 ```
 
+印刷服务内还内置**混放纸隔离与召回** `screenprint/mixflow.py` +
+`screenprint/isolation.py`（两料箱混放流转、按完整解释推理可能批号、纸背批码
+补录收窄判定、供应批号冻结拦截交付、已交付印张召回名单），接口说明见
+[docs/MIX_ISOLATION_API.md](docs/MIX_ISOLATION_API.md)，一键演示：
+
+```bash
+python3 -m screenprint.mix_demo
+```
+
 ## 快速开始
 
 ```bash
@@ -61,13 +70,15 @@ cd /workspace
 python3 -m unittest discover -s tests -v
 ```
 
-共 148 个测试：印刷续印 51 个 + 烘干架周转 36 个 + 合印结算 61 个
-（`test_billing_rules` 24、`test_billing_api` 36、`test_billing_story` 1）。
-只跑合印结算故事：
+共 200 个测试：印刷续印 51 个 + 烘干架周转 36 个 + 合印结算 61 个
+（`test_billing_rules` 24、`test_billing_api` 36、`test_billing_story` 1）
++ 混放纸隔离与召回 52 个（`test_mixflow_rules` 16、`test_mix_api` 35、
+`test_mix_story` 1）。
+只跑混放纸故事：
 
 ```bash
-python3 -m tests.test_billing_story -v   # 已缴款场次更正归属的可执行故事
-python3 -m screenprint.billing_demo      # 不起端口的端到端演示
+python3 -m tests.test_mix_story -v     # 冻结前已交付 + 暂缓交付 + 补录收窄的可执行故事
+python3 -m screenprint.mix_demo        # 不起端口的端到端演示
 ```
 
 | 文件 | 覆盖 |
@@ -83,6 +94,9 @@ python3 -m screenprint.billing_demo      # 不起端口的端到端演示
 | `tests/test_billing_rules.py` | 开版费最大余数分摊（整除/余数/字典序/零费）、逐网版与逐社团合计、更正差额、FIFO 配账、请求校验与指纹 |
 | `tests/test_billing_api.py` | 建场关账出账单、未知扫描/重复入账/费率不覆盖整场拒绝、归属更正与同用者连带改算、原账单保留、缴款 FIFO 抵缴、可退余额与退款拒绝、request_id 幂等/冲突、并发更正与并发退款的完整顺序、重启持久化 |
 | `tests/test_billing_story.py` | 已缴款场次更正归属的完整故事：原账单与回执保留、欠费迁移到其他社团、可退余额退款与再次更正 |
+| `tests/test_mixflow_rules.py` | 混放批号推理纯规则：入料/调拨/取纸传播、确认跨纸收窄、无解确认拒收、终局箱内构成、空组边界 |
+| `tests/test_mix_api.py` | 组与流转、40 张/3 批号上限、取纸即登记、补录收窄与无解拒收、冻解跨组、交付闸门、召回、旧纸不受影响、重启持久化与并发受理 |
+| `tests/test_mix_story.py` | 涂层缺陷完整故事：一张冻结前已交付进召回、另一张暂缓、补录批码收窄名单与释放交付 |
 | `tests/rack_harness.py` | `RackCluster`（故障总线双节点）与 `HttpRackPair`（真实双服务、可停/重启单柜）夹具 |
 
 ## “收到更正后如何用保留的纸办完另一版”
@@ -113,6 +127,9 @@ screenprint/        印刷续印后端（既有业务，51 个测试）
   billing.py   合印纯规则：请求校验、开版费最大余数分摊、账单、更正差额、FIFO 配账
   settlement.py 合印业务：社团/场次关账/归属更正/缴款退款/往来查询 + request_id 幂等
   billing_demo.py 合印端到端演示（临时库，不起端口）
+  mixflow.py    混放批号纯推理：两箱流转 DP、确认强制来源、可能批号集合
+  isolation.py  混放业务：组/入料/调拨/取纸/批码确认/冻解/召回 + 交付闸门
+  mix_demo.py   混放隔离与召回端到端演示（临时库，不起端口）
   server.py    http.server 路由、JSON 传输、错误映射
 
 rackflow/           烘干架双柜周转后端（本次补齐，36 个测试）
@@ -128,10 +145,11 @@ scripts/
   run_rack_demo.sh         运行 python3 -m rackflow.demo
   run_billing_demo.sh      运行 python3 -m screenprint.billing_demo
 
-tests/              unittest 测试与 HTTP/双柜 harness（共 148 个）
+tests/              unittest 测试与 HTTP/双柜 harness（共 200 个）
 docs/API.md         印刷续印服务调用说明
 docs/RACK_API.md    烘干架周转：启动、接口、协议、竞争与可靠性说明
 docs/BILLING_API.md 合印结算：场次关账、更正、缴款退款与往来查询说明
+docs/MIX_ISOLATION_API.md 混放纸隔离与召回：料箱流转、批码确认、冻解与召回说明
 ```
 
 ## 合印结算要点（详见 [docs/BILLING_API.md](docs/BILLING_API.md)）

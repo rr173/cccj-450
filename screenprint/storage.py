@@ -217,6 +217,72 @@ CREATE TABLE IF NOT EXISTS billing_idempotency (
     response_json TEXT NOT NULL,
     created_at    TEXT NOT NULL
 );
+
+-- ======================================================================
+-- 混放纸隔离与召回（mixed-bin isolation and recall）
+-- ======================================================================
+
+-- 一组混放记录：同规格纸，固定两个起初为空的料箱（箱号 1/2）。
+CREATE TABLE IF NOT EXISTS mix_groups (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    code       TEXT NOT NULL UNIQUE,
+    spec       TEXT,
+    created_at TEXT NOT NULL
+);
+
+-- 箱间流转事件，受理顺序即 seq 顺序：
+--   intake   入料：lot_code 非空，to_bin 为入箱，quantity 为张数；
+--   transfer 调拨：from_bin -> to_bin，quantity 为张数（批号不可见）；
+--   withdraw 取纸：bin_no 出箱一张，quantity 固定 1，sheet_id 指向新印纸。
+CREATE TABLE IF NOT EXISTS mix_moves (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id   INTEGER NOT NULL REFERENCES mix_groups(id),
+    seq        INTEGER NOT NULL,
+    kind       TEXT NOT NULL CHECK (kind IN ('intake', 'transfer', 'withdraw')),
+    lot_code   TEXT,
+    from_bin   INTEGER CHECK (from_bin IN (1, 2)),
+    to_bin     INTEGER CHECK (to_bin IN (1, 2)),
+    bin_no     INTEGER CHECK (bin_no IN (1, 2)),
+    quantity   INTEGER NOT NULL CHECK (quantity > 0),
+    sheet_id   INTEGER REFERENCES sheets(id),
+    created_at TEXT NOT NULL,
+    UNIQUE (group_id, seq)
+);
+CREATE INDEX IF NOT EXISTS mix_moves_by_group ON mix_moves(group_id, seq);
+
+-- 取纸登记的印纸与混放组、取纸事件的关联（一张纸至多来自一组的一次取纸）。
+CREATE TABLE IF NOT EXISTS mix_sheet_links (
+    sheet_id  INTEGER PRIMARY KEY REFERENCES sheets(id),
+    group_id  INTEGER NOT NULL REFERENCES mix_groups(id),
+    move_id   INTEGER NOT NULL REFERENCES mix_moves(id)
+);
+CREATE INDEX IF NOT EXISTS mix_links_by_group ON mix_sheet_links(group_id);
+
+-- 纸背批码确认：一张纸至多一条，确认后在所有完整解释中强制按该批号解释。
+CREATE TABLE IF NOT EXISTS mix_confirmations (
+    sheet_id   INTEGER PRIMARY KEY REFERENCES sheets(id),
+    lot_code   TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- 供应批号冻结状态（质检员跨组冻结/解冻；允许先于入料登记冻结）。
+CREATE TABLE IF NOT EXISTS mix_lots (
+    code        TEXT PRIMARY KEY,
+    status      TEXT NOT NULL DEFAULT 'active'
+                CHECK (status IN ('active', 'frozen')),
+    frozen_at   TEXT,
+    unfrozen_at TEXT,
+    updated_at  TEXT NOT NULL
+);
+
+-- 冻结/解冻操作留痕，交付事实与质检动作都照实保留。
+CREATE TABLE IF NOT EXISTS mix_lot_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    lot_code   TEXT NOT NULL,
+    action     TEXT NOT NULL CHECK (action IN ('freeze', 'unfreeze')),
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mix_lot_events_by_lot ON mix_lot_events(lot_code, id);
 """
 
 

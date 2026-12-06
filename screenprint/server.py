@@ -23,7 +23,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import service, settlement
+from . import isolation, service, settlement
 from .domain import DomainError
 from .storage import connect, init_db
 
@@ -196,9 +196,51 @@ class App:
         if parts and parts[0] == "receipts" and n == 2 and method == "GET":
             return settlement.get_receipt(self.conn, parts[1]), 200
 
+        # --------------------------------------------------------------
+        # 混放纸隔离与召回（料箱流转 / 批码确认 / 批次冻结 / 召回名单）
+        # --------------------------------------------------------------
+        if parts == ["mix-groups"]:
+            if method == "POST":
+                return isolation.create_group(self.conn, body), 201
+            if method == "GET":
+                return isolation.list_groups(self.conn), 200
+        if parts and parts[0] == "mix-groups":
+            if n == 2 and method == "GET":
+                return isolation.get_group(self.conn, parts[1]), 200
+            if n == 3 and method == "POST":
+                if parts[2] == "intakes":
+                    return isolation.intake(self.conn, parts[1], body), 201
+                if parts[2] == "transfers":
+                    return isolation.transfer(self.conn, parts[1], body), 201
+                if parts[2] == "withdrawals":
+                    return isolation.withdraw(self.conn, parts[1], body), 201
+
+        if parts == ["mix-confirmations"] and method == "POST":
+            return isolation.confirm_lot(self.conn, body), 200
+
+        if parts and parts[0] == "mix-sheets" and n == 2 and method == "GET":
+            return isolation.sheet_origin(self.conn, parts[1]), 200
+
+        if parts == ["lots"] and method == "GET":
+            return isolation.list_lots(self.conn), 200
+        if parts and parts[0] == "lots" and n >= 2:
+            lot = parts[1]
+            if n == 2 and method == "GET":
+                return isolation.get_lot(self.conn, lot), 200
+            if n == 3 and method == "POST":
+                if parts[2] == "freeze":
+                    return isolation.freeze_lot(self.conn, lot), 200
+                if parts[2] == "unfreeze":
+                    return isolation.unfreeze_lot(self.conn, lot), 200
+
+        if parts == ["recalls"] and method == "GET":
+            return isolation.recall_list(self.conn), 200
+
         # Known path with wrong method?
         if parts and parts[0] in {"works", "versions", "sheets", "jobs",
-                                  "clubs", "billing-sessions", "receipts"}:
+                                  "clubs", "billing-sessions", "receipts",
+                                  "mix-groups", "mix-confirmations",
+                                  "mix-sheets", "lots", "recalls"}:
             raise DomainError(405, "method_not_allowed", "该资源不支持此方法")
         raise DomainError(404, "not_found", "接口不存在")
 

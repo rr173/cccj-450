@@ -10,6 +10,7 @@ import json
 import sqlite3
 
 from . import domain
+from . import isolation
 from .domain import DomainError, MAX_BATCH_SHEETS
 from .storage import now_iso, write_tx
 
@@ -665,6 +666,9 @@ def deliver_sheet(conn, job_id, payload):
             raise DomainError(409, "sheet_released", "该纸已释放，不能再按本单交付")
         if link["delivered"]:
             raise DomainError(409, "already_delivered", "该纸已交付")
+        # 混放纸隔离闸门：仍有任一可能来源批次处于冻结时拦下。
+        # 无混放记录的旧印张在此直接放行，按原印刷规则办理。
+        isolation.ensure_delivery_allowed(conn, sheet["id"])
         stacks = _sheet_json(conn, sheet)["stacks"]
         target = domain.target_stacks(version["cells"], _screens_for(conn, version["id"]))
         if not domain.stacks_equal(stacks, target):

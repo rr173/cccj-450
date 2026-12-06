@@ -71,6 +71,8 @@ class ServiceTestCase(unittest.TestCase):
                           "billing_scan_owners",
                           "billing_rates", "billing_entries", "billing_sessions",
                           "billing_idempotency", "counters", "clubs",
+                          "mix_confirmations", "mix_sheet_links", "mix_moves",
+                          "mix_lot_events", "mix_lots", "mix_groups",
                           "sheet_layers", "print_events", "job_sheets", "sheets",
                           "jobs", "version_screens", "versions", "works"):
                 conn.execute(f"DELETE FROM {table}")
